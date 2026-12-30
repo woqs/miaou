@@ -11,9 +11,16 @@ pub struct LoadError {
 
 impl fmt::Display for LoadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = if self.source.kind() == std::io::ErrorKind::NotFound {
+            "local HTML file not found"
+        } else {
+            "unable to read local HTML file"
+        };
+
         write!(
             formatter,
-            "unable to read local file '{}': {}",
+            "{} '{}': {}",
+            message,
             self.path.display(),
             self.source
         )

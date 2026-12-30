@@ -32,13 +32,16 @@ La fixture attendue contient le texte :
 Hello from Miaou
 ```
 
+Si le fichier est absent ou illisible, la commande retourne un code d’échec et affiche un message distinct avec le chemin et la cause système. Le renderer n’est pas appelé et aucune fenêtre ne s’ouvre.
+
 ## Architecture
 
 - `src/domain.rs` : le document local, sans dépendance à Servo.
 - `src/application.rs` : le cas d’utilisation et le port `DocumentLoader`.
+- `src/composition.rs` : l’enchaînement chargement/rendu avec un renderer injecté.
 - `src/infrastructure.rs` : l’adaptateur de lecture du système de fichiers.
 - `src/servo_adapter.rs` : l’adaptateur natif Servo/`winit`, isolé du domaine.
-- `src/main.rs` : la racine de composition du CLI.
+- `src/main.rs` : le point d’entrée du CLI et l’assemblage des adaptateurs réels.
 
 Le chargeur valide la lecture du fichier avant que Servo ne charge sa propre URL. Cette première tranche privilégie un chemin court et explicite plutôt qu’une abstraction supplémentaire.
 
@@ -58,7 +61,7 @@ cargo clippy --all-targets --no-deps -- -D warnings
 cargo test
 ```
 
-La suite actuelle contient cinq tests : quatre pour le CLI et le chargement local, et un pour la conversion du chemin en URL `file://`.
+La suite actuelle contient douze tests : six pour les arguments et le chargeur local, deux pour les erreurs du processus CLI, trois pour la composition et le renderer injecté, et un pour la conversion du chemin en URL `file://`. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires.
 
 ## Limites de cette tranche
 
