@@ -45,13 +45,26 @@ Une URL invalide affiche **« URL invalide »** : aucune navigation n’est dém
 
 Exemple avec les fixtures A/B : depuis le document A, remplacer dans le champ `navigation-a.html` par `navigation-b.html` dans l’URL `file://` affichée, puis appuyer sur Entrée. Les boutons permettent ensuite de revenir à A et de retourner à B.
 
+## Interactions dans les pages
+
+La fixture `fixtures/input.html` permet de vérifier les interactions avec le contenu Servo :
+
+```sh
+cargo run -- fixtures/input.html
+```
+
+Les déplacements et clics du bouton principal de la souris sont transmis avec `WebView::notify_input_event`. Les caractères, Backspace et les touches communes du mapping sont également transmis. Les coordonnées physiques de la fenêtre sont converties en coordonnées locales du WebView en soustrayant la barre ; les points situés dans la barre ou hors du contenu sont ignorés.
+
+Le routage utilise `EventResponse::consumed` d’egui et le focus du WebView : les clics et frappes destinés à la barre ne sont pas envoyés au document. Un clic dans le contenu redonne le focus à Servo.
+
 ## Architecture
 
 - `src/domain.rs` : `LocalDocument` et la valeur `NavigationUrl`, avec validation et erreur d’URL, sans dépendance à Servo ou egui.
 - `src/application.rs` : `DocumentLoader`, `NavigationState`, le port `NavigationPort` et les cas d’utilisation de soumission d’URL et d’historique.
 - `src/composition.rs` : l’enchaînement chargement initial/rendu avec un renderer injecté.
 - `src/infrastructure.rs` : l’adaptateur de lecture du système de fichiers.
-- `src/servo_adapter.rs` : l’adaptateur Servo/`winit`/egui. `ServoNavigator` implémente `NavigationPort` avec `WebView::load`, `go_back`, `go_forward`, `can_go_back` et `can_go_forward`. Les délégués `notify_url_changed` et `notify_history_changed` synchronisent l’état applicatif et le champ.
+- `src/input_adapter.rs` : la conversion des coordonnées et des événements `winit` vers les types publics d’entrée Servo, avec routage des événements consommés par egui et replis `Unidentified` pour les touches non mappées.
+- `src/servo_adapter.rs` : l’adaptateur Servo/`winit`/egui. `ServoNavigator` implémente `NavigationPort` avec `WebView::load`, `go_back`, `go_forward`, `can_go_back` et `can_go_forward`. Les délégués `notify_url_changed` et `notify_history_changed` synchronisent l’état applicatif et le champ. Les entrées du contenu utilisent `notify_input_event` et `set_focused`.
 - `src/main.rs` : le point d’entrée du CLI et l’assemblage des adaptateurs réels.
 
 ### Choix de l’adaptateur UI
@@ -77,9 +90,9 @@ cargo check --all-targets
 cargo test --no-fail-fast
 ```
 
-La suite contient **22 tests** : six pour les arguments et le chargeur local, deux pour les erreurs du CLI, trois pour la composition, un pour la conversion en URL `file://`, trois pour le layout de la barre et sept pour la validation d’URL et l’historique avec un port factice. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires.
+La suite contient **32 tests** : six pour les arguments et le chargeur local, deux pour les erreurs du CLI, trois pour la composition, un pour la conversion en URL `file://`, trois pour le layout de la barre, sept pour la validation d’URL et l’historique avec un port factice, et dix pour la conversion et le routage des événements d’entrée. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires.
 
-### Preuves manuelles macOS de #7
+### Preuves manuelles macOS de #7 et #9
 
 Le parcours suivant a été observé manuellement sur macOS :
 
@@ -90,9 +103,18 @@ Le parcours suivant a été observé manuellement sur macOS :
 
 Le serveur HTTP temporaire a été arrêté après le test. Les requêtes du document et de sa CSS ont reçu des réponses 200. Les requêtes `/favicon.ico` ont reçu des 404, car les fixtures ne fournissent pas d’icône. Les validations visuelles sont manuelles ; les tests automatiques ne prétendent pas les remplacer.
 
+#### Parcours des interactions #9
+
+Avec `fixtures/input.html`, le parcours manuel a confirmé :
+
+- la saisie de `Miaoux` puis Backspace dans **Empty input**, qui affiche `Miaou` ;
+- la conservation de `page` dans **Page input** lorsque `x` est saisi dans la barre d’URL sans Entrée ;
+- le clic sur **Open document B**, l’affichage de B et de son URL, puis le retour à la fixture avec **Précédent**.
+
 ## Limites de cette tranche
 
-- Les événements souris et clavier ne sont pas encore transmis au contenu Servo : les liens cliquables et les interactions dans les pages ne fonctionnent pas encore. La navigation de cette tranche passe par le champ d’URL et les boutons.
+- Le mapping clavier couvre les caractères et les touches communes nécessaires à cette story. Les touches non mappées utilisent un repli `Unidentified` et peuvent ne pas produire l’action attendue. Les touches mortes et l’IME ne sont pas prises en charge.
+- La molette, le tactile, le glisser-déposer, les boutons secondaires/menus contextuels et les raccourcis avancés ou le presse-papiers ne sont pas inclus. Tab est consommé par egui pour son propre focus : la navigation par Tab dans la page n’est pas encore garantie.
 - Le CLI initial reste limité à un fichier local ; pas d’onglets, de favoris, de téléchargements ou d’historique avancé.
 - L’E2E automatisé complet, les mesures de performance et le packaging `.app` ne sont pas inclus.
 - Linux reste à valider dans #2.

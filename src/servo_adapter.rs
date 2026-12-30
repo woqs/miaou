@@ -3,23 +3,27 @@ use crate::application::{
     submit_url,
 };
 use crate::domain::{LocalDocument, NavigationUrl};
+use crate::input_adapter::{
+    ContentGeometry, KeyInput, route_cursor_moved, route_keyboard, route_mouse_button,
+};
 use egui_glow::winit::EguiGlow;
 use euclid::Scale;
 use euclid::default::{Rect, Size2D};
 use servo::{
-    EventLoopWaker, OffscreenRenderingContext, RenderingContext, Servo, ServoBuilder, WebView,
-    WebViewBuilder, WebViewDelegate, WindowRenderingContext,
+    EventLoopWaker, InputEvent, OffscreenRenderingContext, RenderingContext, Servo, ServoBuilder,
+    WebView, WebViewBuilder, WebViewDelegate, WindowRenderingContext,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use url::Url;
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+use winit::keyboard::ModifiersState;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
@@ -158,6 +162,8 @@ struct RunningApp {
     navigator: ServoNavigator,
     navigation_state: Rc<RefCell<NavigationState>>,
     url_input: Rc<RefCell<String>>,
+    cursor_position: Cell<PhysicalPosition<f64>>,
+    modifiers: Cell<ModifiersState>,
     egui: RefCell<EguiGlow>,
 }
 
@@ -230,11 +236,81 @@ impl RunningApp {
             navigator,
             navigation_state,
             url_input,
+            cursor_position: Cell::new(PhysicalPosition::new(0.0, 0.0)),
+            modifiers: Cell::new(ModifiersState::empty()),
             egui: RefCell::new(egui),
         });
         app.window.request_redraw();
 
         Ok(app)
+    }
+
+    fn content_geometry(&self) -> ContentGeometry {
+        ContentGeometry::new(
+            navigation_bar_height_pixels(self.window.scale_factor()),
+            self.webview_rendering_context.size(),
+        )
+    }
+
+    fn notify_input(&self, event: InputEvent) {
+        let _input_event_id = self.webview.notify_input_event(event);
+    }
+
+    fn route_input_event(&self, event: &WindowEvent, consumed: bool) -> bool {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_position.set(*position);
+                if let Some(event) =
+                    route_cursor_moved(consumed, *position, self.content_geometry())
+                {
+                    self.notify_input(event);
+                    return true;
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                if let Some(event) = route_mouse_button(
+                    consumed,
+                    self.cursor_position.get(),
+                    *state,
+                    *button,
+                    self.content_geometry(),
+                ) {
+                    self.webview.set_focused(true);
+                    self.notify_input(event);
+                    return true;
+                }
+                if consumed {
+                    self.webview.set_focused(false);
+                    return true;
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => {
+                let input = KeyInput::from_event(event, self.modifiers.get());
+                if let Some(event) = route_keyboard(&input, consumed, *is_synthetic) {
+                    self.webview.set_focused(true);
+                    self.notify_input(event);
+                    return true;
+                }
+                if consumed {
+                    self.webview.set_focused(false);
+                    return true;
+                }
+            }
+            WindowEvent::ModifiersChanged(state) => {
+                self.modifiers.set(state.state());
+            }
+            WindowEvent::Focused(focused) => {
+                self.webview.set_focused(*focused);
+                return true;
+            }
+            _ => {}
+        }
+
+        false
     }
 
     fn redraw(&self) {
@@ -405,13 +481,12 @@ impl ApplicationHandler<WakeEvent> for App {
 
         app.servo.spin_event_loop();
 
-        let repaint = app
-            .egui
-            .borrow_mut()
-            .on_window_event(&app.window, &event)
-            .repaint;
-        if repaint {
+        let response = app.egui.borrow_mut().on_window_event(&app.window, &event);
+        if response.repaint {
             app.window.request_redraw();
+        }
+        if app.route_input_event(&event, response.consumed) {
+            app.servo.spin_event_loop();
         }
 
         match event {
