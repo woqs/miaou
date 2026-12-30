@@ -118,3 +118,99 @@ pub fn go_forward(navigator: &impl NavigationPort) -> bool {
     navigator.go_forward();
     true
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseOutcome {
+    TabClosed,
+    WindowClosed,
+}
+
+#[derive(Debug)]
+struct TabEntry<T> {
+    id: TabId,
+    value: T,
+}
+
+#[derive(Debug)]
+pub struct TabCollection<T> {
+    entries: Vec<TabEntry<T>>,
+    active_id: Option<TabId>,
+    next_id: u64,
+}
+
+impl<T> TabCollection<T> {
+    pub fn new(value: T) -> Self {
+        let id = TabId(1);
+        Self {
+            entries: vec![TabEntry { id, value }],
+            active_id: Some(id),
+            next_id: 2,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn active_id(&self) -> Option<TabId> {
+        self.active_id
+    }
+
+    pub fn active(&self) -> Option<&T> {
+        self.active_id.and_then(|id| self.get(id))
+    }
+
+    pub fn get(&self, id: TabId) -> Option<&T> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| &entry.value)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (TabId, &T)> + '_ {
+        self.entries.iter().map(|entry| (entry.id, &entry.value))
+    }
+
+    pub fn push(&mut self, value: T) -> TabId {
+        let id = TabId(self.next_id);
+        self.next_id += 1;
+        self.entries.push(TabEntry { id, value });
+        self.active_id = Some(id);
+        id
+    }
+
+    pub fn activate(&mut self, id: TabId) -> bool {
+        if self.get(id).is_none() {
+            return false;
+        }
+
+        self.active_id = Some(id);
+        true
+    }
+
+    pub fn close(&mut self, id: TabId) -> Option<CloseOutcome> {
+        let index = self.entries.iter().position(|entry| entry.id == id)?;
+
+        if self.entries.len() == 1 {
+            self.entries.clear();
+            self.active_id = None;
+            return Some(CloseOutcome::WindowClosed);
+        }
+
+        let was_active = self.active_id == Some(id);
+        self.entries.remove(index);
+        if was_active {
+            let new_index = index.min(self.entries.len() - 1);
+            self.active_id = Some(self.entries[new_index].id);
+        }
+
+        Some(CloseOutcome::TabClosed)
+    }
+}

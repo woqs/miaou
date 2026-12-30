@@ -45,6 +45,19 @@ Une URL invalide affiche **« URL invalide »** : aucune navigation n’est dém
 
 Exemple avec les fixtures A/B : depuis le document A, remplacer dans le champ `navigation-a.html` par `navigation-b.html` dans l’URL `file://` affichée, puis appuyer sur Entrée. Les boutons permettent ensuite de revenir à A et de retourner à B.
 
+## Onglets
+
+La barre d’onglets au-dessus de la barre de navigation permet de :
+
+- cliquer sur un onglet pour l’activer, avec son titre ou son URL comme libellé de repli ;
+- cliquer sur **+** ou utiliser **Cmd+T** pour ouvrir un nouvel onglet `about:blank` ;
+- cliquer sur **×** pour fermer l’onglet correspondant, ou utiliser **Cmd+W** pour fermer l’onglet actif ;
+- fermer la fenêtre lors de la fermeture du dernier onglet, par **×** ou **Cmd+W**.
+
+Chaque onglet conserve son propre document, son URL, son champ de saisie, son historique et l’état de ses champs HTML. Seul le WebView actif est visible et interactif.
+
+Les onglets ont une largeur de **240 points maximum** et **80 points minimum**. Leur largeur diminue, espaces compris, pour faire tenir davantage d’onglets avant tout débordement. Les titres sont alors tronqués et leur texte complet reste disponible au survol. Lorsque tous les onglets ont atteint le minimum et débordent encore, la molette au-dessus de la barre les fait défiler horizontalement. L’onglet actif est automatiquement ramené dans la zone visible lors d’un changement, et le bouton **+** reste fixe hors de cette zone.
+
 ## Interactions dans les pages
 
 La fixture `fixtures/input.html` permet de vérifier les interactions avec le contenu Servo :
@@ -53,25 +66,25 @@ La fixture `fixtures/input.html` permet de vérifier les interactions avec le co
 cargo run -- fixtures/input.html
 ```
 
-Les déplacements et clics du bouton principal de la souris sont transmis avec `WebView::notify_input_event`. Les caractères, Backspace et les touches communes du mapping sont également transmis. Les coordonnées physiques de la fenêtre sont converties en coordonnées locales du WebView en soustrayant la barre ; les points situés dans la barre ou hors du contenu sont ignorés.
+Les déplacements et clics du bouton principal de la souris sont transmis avec `WebView::notify_input_event`. Les caractères, Backspace et les touches communes du mapping sont également transmis. Les coordonnées physiques de la fenêtre sont converties en coordonnées locales du WebView en soustrayant les deux barres ; les points situés dans les barres ou hors du contenu sont ignorés.
 
 Le routage utilise `EventResponse::consumed` d’egui et le focus du WebView : les clics et frappes destinés à la barre ne sont pas envoyés au document. Un clic dans le contenu redonne le focus à Servo.
 
 ## Architecture
 
 - `src/domain.rs` : `LocalDocument` et la valeur `NavigationUrl`, avec validation et erreur d’URL, sans dépendance à Servo ou egui.
-- `src/application.rs` : `DocumentLoader`, `NavigationState`, le port `NavigationPort` et les cas d’utilisation de soumission d’URL et d’historique.
+- `src/application.rs` : `DocumentLoader`, `NavigationState`, le port `NavigationPort`, les cas d’utilisation de soumission d’URL et d’historique, ainsi que `TabCollection` pour l’activation et la fermeture des onglets sans dépendance à Servo ou egui.
 - `src/composition.rs` : l’enchaînement chargement initial/rendu avec un renderer injecté.
 - `src/infrastructure.rs` : l’adaptateur de lecture du système de fichiers.
-- `src/input_adapter.rs` : la conversion des coordonnées et des événements `winit` vers les types publics d’entrée Servo, avec routage des événements consommés par egui et replis `Unidentified` pour les touches non mappées.
-- `src/servo_adapter.rs` : l’adaptateur Servo/`winit`/egui. `ServoNavigator` implémente `NavigationPort` avec `WebView::load`, `go_back`, `go_forward`, `can_go_back` et `can_go_forward`. Les délégués `notify_url_changed` et `notify_history_changed` synchronisent l’état applicatif et le champ. Les entrées du contenu utilisent `notify_input_event` et `set_focused`.
+- `src/input_adapter.rs` : la conversion des coordonnées et des événements `winit` vers les types publics d’entrée Servo, avec routage des événements consommés par egui, replis `Unidentified` pour les touches non mappées et commandes globales **Cmd+T** / **Cmd+W**.
+- `src/servo_adapter.rs` : l’adaptateur Servo/`winit`/egui. `ServoNavigator` implémente `NavigationPort` avec `WebView::load`, `go_back`, `go_forward`, `can_go_back` et `can_go_forward`. Chaque onglet possède son WebView, son délégué et son état de navigation ; les délégués `notify_url_changed`, `notify_history_changed` et `notify_page_title_changed` synchronisent l’état applicatif, le champ et le titre. Les entrées du contenu utilisent `notify_input_event` et `set_focused`.
 - `src/main.rs` : le point d’entrée du CLI et l’assemblage des adaptateurs réels.
 
 ### Choix de l’adaptateur UI
 
 **egui 0.38.1 / egui_glow** fournit les widgets portables ; ce n’est pas un moteur web de remplacement. Sa version partage `glow 0.17` et `winit 0.30.13` avec Servo.
 
-Le contenu Servo utilise l’API publique `WindowRenderingContext::offscreen_context`. À chaque frame, Miaou peint le WebView hors écran, copie le résultat dans la zone située sous la barre, peint egui dans la fenêtre, puis appelle une seule fois `present()`. Cette séparation évite que la barre masque le document et garde les widgets hors du domaine applicatif.
+Le contenu Servo utilise l’API publique `WindowRenderingContext::offscreen_context`. Tous les onglets partagent le même contexte de rendu hors écran, tandis que `hide` / `show` et `set_focused` ne laissent visible et interactif que le WebView actif. À chaque frame, Miaou peint ce WebView hors écran, copie le résultat dans la zone située sous les deux barres, peint egui dans la fenêtre, puis appelle une seule fois `present()`. Cette séparation évite que les barres masquent le document et garde les widgets hors du domaine applicatif.
 
 ## Vérifications locales
 
@@ -90,7 +103,7 @@ cargo check --all-targets
 cargo test --no-fail-fast
 ```
 
-La suite contient **32 tests** : six pour les arguments et le chargeur local, deux pour les erreurs du CLI, trois pour la composition, un pour la conversion en URL `file://`, trois pour le layout de la barre, sept pour la validation d’URL et l’historique avec un port factice, et dix pour la conversion et le routage des événements d’entrée. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires.
+La suite contient **46 tests** : six pour les arguments et le chargeur local, deux pour les erreurs du CLI, trois pour la composition, un pour la conversion en URL `file://`, sept pour le layout des deux barres, le repli du titre sur l’URL et les largeurs dynamiques des onglets, sept pour la validation d’URL et l’historique avec un port factice, dix pour la conversion et le routage des événements d’entrée, et dix pour la collection d’onglets et les raccourcis globaux. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires.
 
 ### Preuves manuelles macOS de #7 et #9
 
@@ -111,11 +124,22 @@ Avec `fixtures/input.html`, le parcours manuel a confirmé :
 - la conservation de `page` dans **Page input** lorsque `x` est saisi dans la barre d’URL sans Entrée ;
 - le clic sur **Open document B**, l’affichage de B et de son URL, puis le retour à la fixture avec **Précédent**.
 
+### Preuves manuelles macOS de #11
+
+Le parcours des onglets a été observé manuellement sur macOS :
+
+- ouverture avec **+** et **Cmd+T** d’un onglet `about:blank`, puis fermeture avec **×** et **Cmd+W** ;
+- conservation indépendante des documents, URLs, historiques et saisies HTML lors des changements d’onglet ;
+- activation d’un onglet voisin après fermeture de l’onglet actif et fermeture de la fenêtre avec le dernier onglet ;
+- absence de frappes parasites dans le document lors des raccourcis globaux ;
+- fond uniforme des onglets, survol visible de la croix, défilement horizontal à la molette, retour de l’onglet actif dans la zone visible et bouton **+** fixe ;
+- réduction dynamique des onglets de **240 à 80 points** avant le défilement, titres tronqués avec texte complet au survol, et rendu conservé après redimensionnement et changement d’onglet.
+
 ## Limites de cette tranche
 
 - Le mapping clavier couvre les caractères et les touches communes nécessaires à cette story. Les touches non mappées utilisent un repli `Unidentified` et peuvent ne pas produire l’action attendue. Les touches mortes et l’IME ne sont pas prises en charge.
-- La molette, le tactile, le glisser-déposer, les boutons secondaires/menus contextuels et les raccourcis avancés ou le presse-papiers ne sont pas inclus. Tab est consommé par egui pour son propre focus : la navigation par Tab dans la page n’est pas encore garantie.
-- Le CLI initial reste limité à un fichier local ; pas d’onglets, de favoris, de téléchargements ou d’historique avancé.
+- La molette dans le document, le tactile, le glisser-déposer, les boutons secondaires/menus contextuels et les raccourcis avancés ou le presse-papiers ne sont pas inclus. Tab est consommé par egui pour son propre focus : la navigation par Tab dans la page n’est pas encore garantie.
+- Le CLI initial reste limité à un fichier local. La réorganisation, l’épinglage et la restauration des onglets ne sont pas encore inclus, pas plus que les favoris, téléchargements ou l’historique avancé.
 - L’E2E automatisé complet, les mesures de performance et le packaging `.app` ne sont pas inclus.
 - Linux reste à valider dans #2.
 
