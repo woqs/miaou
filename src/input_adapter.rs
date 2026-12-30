@@ -2,9 +2,13 @@ use servo::{
     Code, DevicePoint, InputEvent, Key as ServoKey, KeyState as ServoKeyState,
     KeyboardEvent as ServoKeyboardEvent, Location, Modifiers, MouseButton as ServoMouseButton,
     MouseButtonAction, MouseButtonEvent, MouseMoveEvent, NamedKey as ServoNamedKey, WebViewPoint,
+    WheelDelta, WheelEvent, WheelMode,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, KeyEvent as WinitKeyEvent, MouseButton as WinitMouseButton};
+use winit::event::{
+    ElementState, KeyEvent as WinitKeyEvent, MouseButton as WinitMouseButton,
+    MouseScrollDelta as WinitMouseScrollDelta,
+};
 use winit::keyboard::{
     Key as WinitKey, KeyCode as WinitKeyCode, KeyLocation as WinitKeyLocation, ModifiersState,
     NamedKey as WinitNamedKey, PhysicalKey,
@@ -115,6 +119,36 @@ pub fn route_mouse_button(
         action,
         ServoMouseButton::Primary,
         point,
+    )))
+}
+
+pub fn route_mouse_wheel(
+    consumed: bool,
+    position: PhysicalPosition<f64>,
+    delta: WinitMouseScrollDelta,
+    modifiers: ModifiersState,
+    geometry: ContentGeometry,
+) -> Option<InputEvent> {
+    if consumed {
+        return None;
+    }
+
+    let (x, y, mode) = match delta {
+        WinitMouseScrollDelta::LineDelta(x, y) => {
+            (f64::from(x), f64::from(y), WheelMode::DeltaLine)
+        }
+        WinitMouseScrollDelta::PixelDelta(pixel) => (pixel.x, pixel.y, WheelMode::DeltaPixel),
+    };
+    if !x.is_finite() || !y.is_finite() || (x == 0.0 && y == 0.0) {
+        return None;
+    }
+
+    let point = content_point(position, geometry)?;
+    let delta = WheelDelta { x, y, z: 0.0, mode };
+    Some(InputEvent::Wheel(WheelEvent::new(
+        delta,
+        point,
+        map_modifiers(modifiers),
     )))
 }
 

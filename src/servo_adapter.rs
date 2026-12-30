@@ -5,7 +5,7 @@ use crate::application::{
 use crate::domain::{LocalDocument, NavigationUrl};
 use crate::input_adapter::{
     ContentGeometry, GlobalCommand, KeyInput, global_command, route_cursor_moved, route_keyboard,
-    route_mouse_button,
+    route_mouse_button, route_mouse_wheel,
 };
 use egui_glow::winit::EguiGlow;
 use euclid::Scale;
@@ -330,6 +330,18 @@ impl RunningApp {
                 if let Some(event) =
                     route_cursor_moved(consumed, *position, self.content_geometry())
                 {
+                    self.notify_input(&webview, event);
+                    return true;
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(event) = route_mouse_wheel(
+                    consumed,
+                    self.cursor_position.get(),
+                    *delta,
+                    self.modifiers.get(),
+                    self.content_geometry(),
+                ) {
                     self.notify_input(&webview, event);
                     return true;
                 }
