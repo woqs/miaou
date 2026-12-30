@@ -277,3 +277,34 @@ fn map_modifiers(state: ModifiersState) -> Modifiers {
     }
     modifiers
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalCommand {
+    NewTab,
+    CloseTab,
+}
+
+pub fn global_command(
+    key: &WinitKey,
+    modifiers: ModifiersState,
+    state: ElementState,
+) -> Option<GlobalCommand> {
+    if state != ElementState::Pressed
+        || !modifiers.super_key()
+        || modifiers.shift_key()
+        || modifiers.control_key()
+        || modifiers.alt_key()
+    {
+        return None;
+    }
+
+    match key {
+        WinitKey::Character(value) if value.eq_ignore_ascii_case("t") => {
+            Some(GlobalCommand::NewTab)
+        }
+        WinitKey::Character(value) if value.eq_ignore_ascii_case("w") => {
+            Some(GlobalCommand::CloseTab)
+        }
+        _ => None,
+    }
+}

@@ -1,10 +1,11 @@
 use crate::application::{
-    NavigationPort, NavigationState, go_back as navigate_back, go_forward as navigate_forward,
-    submit_url,
+    CloseOutcome, NavigationPort, NavigationState, TabCollection, TabId, go_back as navigate_back,
+    go_forward as navigate_forward, submit_url,
 };
 use crate::domain::{LocalDocument, NavigationUrl};
 use crate::input_adapter::{
-    ContentGeometry, KeyInput, route_cursor_moved, route_keyboard, route_mouse_button,
+    ContentGeometry, GlobalCommand, KeyInput, global_command, route_cursor_moved, route_keyboard,
+    route_mouse_button,
 };
 use egui_glow::winit::EguiGlow;
 use euclid::Scale;
@@ -27,10 +28,37 @@ use winit::keyboard::ModifiersState;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Window, WindowId};
 
+const TAB_STRIP_HEIGHT_POINTS: f32 = 40.0;
+const MIN_TAB_WIDTH_POINTS: f32 = 80.0;
+const MAX_TAB_WIDTH_POINTS: f32 = 240.0;
+const TAB_LIST_SPACING_POINTS: f32 = 8.0;
+const TAB_ITEM_SPACING_POINTS: f32 = 2.0;
+const TAB_FRAME_PADDING_X_POINTS: f32 = 4.0;
+const TAB_CLOSE_BUTTON_WIDTH_POINTS: f32 = 24.0;
+const TAB_BUTTON_HEIGHT_POINTS: f32 = 24.0;
+const TAB_STRIP_PLUS_RESERVE_POINTS: f32 = 36.0;
 const NAVIGATION_BAR_HEIGHT_POINTS: f32 = 44.0;
+
+fn tab_width(available_width: f32, tab_count: usize) -> f32 {
+    if tab_count == 0 {
+        return 0.0;
+    }
+
+    let spacing = TAB_LIST_SPACING_POINTS * tab_count.saturating_sub(1) as f32;
+    ((available_width - spacing) / tab_count as f32)
+        .clamp(MIN_TAB_WIDTH_POINTS, MAX_TAB_WIDTH_POINTS)
+}
+
+fn tab_strip_height_pixels(scale_factor: f64) -> u32 {
+    (f64::from(TAB_STRIP_HEIGHT_POINTS) * scale_factor).ceil() as u32
+}
 
 fn navigation_bar_height_pixels(scale_factor: f64) -> u32 {
     (f64::from(NAVIGATION_BAR_HEIGHT_POINTS) * scale_factor).ceil() as u32
+}
+
+fn chrome_height_pixels(scale_factor: f64) -> u32 {
+    tab_strip_height_pixels(scale_factor) + navigation_bar_height_pixels(scale_factor)
 }
 
 fn content_size(window_size: PhysicalSize<u32>, scale_factor: f64) -> PhysicalSize<u32> {
@@ -38,7 +66,7 @@ fn content_size(window_size: PhysicalSize<u32>, scale_factor: f64) -> PhysicalSi
         window_size.width.max(1),
         window_size
             .height
-            .saturating_sub(navigation_bar_height_pixels(scale_factor))
+            .saturating_sub(chrome_height_pixels(scale_factor))
             .max(1),
     )
 }
@@ -121,10 +149,13 @@ impl App {
 }
 
 #[derive(Clone, Copy)]
-enum NavigationIntent {
+enum AppIntent {
     SubmitUrl,
     Back,
     Forward,
+    NewTab,
+    ActivateTab(TabId),
+    CloseTab(TabId),
 }
 
 struct ServoNavigator {
@@ -153,15 +184,55 @@ impl NavigationPort for ServoNavigator {
     }
 }
 
+struct Tab {
+    webview: WebView,
+    navigator: ServoNavigator,
+    navigation_state: Rc<RefCell<NavigationState>>,
+    url_input: Rc<RefCell<String>>,
+    title: Rc<RefCell<String>>,
+}
+
+fn build_tab(
+    servo: &Servo,
+    rendering_context: Rc<OffscreenRenderingContext>,
+    window: Rc<Window>,
+    url: Url,
+    scale_factor: f64,
+) -> Tab {
+    let navigation_state = Rc::new(RefCell::new(NavigationState::new(url.clone().into())));
+    let url_input = Rc::new(RefCell::new(url.to_string()));
+    let title = Rc::new(RefCell::new(url.to_string()));
+    let delegate = Rc::new(FrameDelegate {
+        window,
+        navigation_state: navigation_state.clone(),
+        url_input: url_input.clone(),
+        title: title.clone(),
+    });
+    let webview = WebViewBuilder::new(servo, rendering_context)
+        .url(url)
+        .hidpi_scale_factor(Scale::new(scale_factor as f32))
+        .delegate(delegate)
+        .build();
+    let navigator = ServoNavigator {
+        webview: webview.clone(),
+    };
+
+    Tab {
+        webview,
+        navigator,
+        navigation_state,
+        url_input,
+        title,
+    }
+}
+
 struct RunningApp {
     window: Rc<Window>,
     servo: Servo,
     rendering_context: Rc<WindowRenderingContext>,
     webview_rendering_context: Rc<OffscreenRenderingContext>,
-    webview: WebView,
-    navigator: ServoNavigator,
-    navigation_state: Rc<RefCell<NavigationState>>,
-    url_input: Rc<RefCell<String>>,
+    tabs: RefCell<TabCollection<Tab>>,
+    last_active_tab_id: Cell<Option<TabId>>,
     cursor_position: Cell<PhysicalPosition<f64>>,
     modifiers: Cell<ModifiersState>,
     egui: RefCell<EguiGlow>,
@@ -202,23 +273,13 @@ impl RunningApp {
 
         let webview_rendering_context =
             Rc::new(rendering_context.offscreen_context(content_size(window_size, scale_factor)));
-        let navigation_state = Rc::new(RefCell::new(NavigationState::new(
-            initial.url.clone().into(),
-        )));
-        let url_input = Rc::new(RefCell::new(initial.url.to_string()));
-        let delegate = Rc::new(FrameDelegate {
-            window: window.clone(),
-            navigation_state: navigation_state.clone(),
-            url_input: url_input.clone(),
-        });
-        let webview = WebViewBuilder::new(&servo, webview_rendering_context.clone())
-            .url(initial.url.clone())
-            .hidpi_scale_factor(Scale::new(scale_factor as f32))
-            .delegate(delegate)
-            .build();
-        let navigator = ServoNavigator {
-            webview: webview.clone(),
-        };
+        let initial_tab = build_tab(
+            &servo,
+            webview_rendering_context.clone(),
+            window.clone(),
+            initial.url.clone(),
+            scale_factor,
+        );
         let egui = EguiGlow::new(
             event_loop,
             rendering_context.glow_gl_api(),
@@ -232,10 +293,8 @@ impl RunningApp {
             servo,
             rendering_context,
             webview_rendering_context,
-            webview,
-            navigator,
-            navigation_state,
-            url_input,
+            tabs: RefCell::new(TabCollection::new(initial_tab)),
+            last_active_tab_id: Cell::new(None),
             cursor_position: Cell::new(PhysicalPosition::new(0.0, 0.0)),
             modifiers: Cell::new(ModifiersState::empty()),
             egui: RefCell::new(egui),
@@ -245,25 +304,33 @@ impl RunningApp {
         Ok(app)
     }
 
+    fn active_webview(&self) -> Option<WebView> {
+        self.tabs.borrow().active().map(|tab| tab.webview.clone())
+    }
+
     fn content_geometry(&self) -> ContentGeometry {
         ContentGeometry::new(
-            navigation_bar_height_pixels(self.window.scale_factor()),
+            chrome_height_pixels(self.window.scale_factor()),
             self.webview_rendering_context.size(),
         )
     }
 
-    fn notify_input(&self, event: InputEvent) {
-        let _input_event_id = self.webview.notify_input_event(event);
+    fn notify_input(&self, webview: &WebView, event: InputEvent) {
+        let _input_event_id = webview.notify_input_event(event);
     }
 
     fn route_input_event(&self, event: &WindowEvent, consumed: bool) -> bool {
+        let Some(webview) = self.active_webview() else {
+            return false;
+        };
+
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_position.set(*position);
                 if let Some(event) =
                     route_cursor_moved(consumed, *position, self.content_geometry())
                 {
-                    self.notify_input(event);
+                    self.notify_input(&webview, event);
                     return true;
                 }
             }
@@ -275,12 +342,12 @@ impl RunningApp {
                     *button,
                     self.content_geometry(),
                 ) {
-                    self.webview.set_focused(true);
-                    self.notify_input(event);
+                    webview.set_focused(true);
+                    self.notify_input(&webview, event);
                     return true;
                 }
                 if consumed {
-                    self.webview.set_focused(false);
+                    webview.set_focused(false);
                     return true;
                 }
             }
@@ -291,12 +358,12 @@ impl RunningApp {
             } => {
                 let input = KeyInput::from_event(event, self.modifiers.get());
                 if let Some(event) = route_keyboard(&input, consumed, *is_synthetic) {
-                    self.webview.set_focused(true);
-                    self.notify_input(event);
+                    webview.set_focused(true);
+                    self.notify_input(&webview, event);
                     return true;
                 }
                 if consumed {
-                    self.webview.set_focused(false);
+                    webview.set_focused(false);
                     return true;
                 }
             }
@@ -304,7 +371,7 @@ impl RunningApp {
                 self.modifiers.set(state.state());
             }
             WindowEvent::Focused(focused) => {
-                self.webview.set_focused(*focused);
+                webview.set_focused(*focused);
                 return true;
             }
             _ => {}
@@ -313,7 +380,107 @@ impl RunningApp {
         false
     }
 
-    fn redraw(&self) {
+    fn create_blank_tab(&self) {
+        let url = Url::parse("about:blank").expect("about:blank is a valid URL");
+        let tab = build_tab(
+            &self.servo,
+            self.webview_rendering_context.clone(),
+            self.window.clone(),
+            url,
+            self.window.scale_factor(),
+        );
+        tab.webview.hide();
+        tab.webview.set_focused(false);
+
+        if let Some(previous) = self.active_webview() {
+            previous.hide();
+            previous.set_focused(false);
+        }
+
+        let current = {
+            let mut tabs = self.tabs.borrow_mut();
+            tabs.push(tab);
+            tabs.active().map(|tab| tab.webview.clone())
+        };
+        if let Some(webview) = current {
+            webview.show();
+            webview.set_focused(true);
+        }
+
+        self.servo.spin_event_loop();
+        self.window.request_redraw();
+    }
+
+    fn activate_tab(&self, id: TabId) {
+        let (previous, current) = {
+            let mut tabs = self.tabs.borrow_mut();
+            if tabs.active_id() == Some(id) {
+                return;
+            }
+
+            let previous = tabs.active().map(|tab| tab.webview.clone());
+            if !tabs.activate(id) {
+                return;
+            }
+            let current = tabs.active().map(|tab| tab.webview.clone());
+            (previous, current)
+        };
+
+        if let Some(webview) = previous {
+            webview.hide();
+            webview.set_focused(false);
+        }
+        if let Some(webview) = current {
+            webview.show();
+            webview.set_focused(true);
+        }
+
+        self.servo.spin_event_loop();
+        self.window.request_redraw();
+    }
+
+    fn close_tab(&self, id: TabId) -> bool {
+        let (outcome, previous, current, active_changed) = {
+            let mut tabs = self.tabs.borrow_mut();
+            let previous_id = tabs.active_id();
+            let previous = tabs.active().map(|tab| tab.webview.clone());
+            let Some(outcome) = tabs.close(id) else {
+                return false;
+            };
+            let current_id = tabs.active_id();
+            let current = tabs.active().map(|tab| tab.webview.clone());
+            (outcome, previous, current, previous_id != current_id)
+        };
+
+        if active_changed {
+            if let Some(webview) = previous {
+                webview.hide();
+                webview.set_focused(false);
+            }
+            if let Some(webview) = current {
+                webview.show();
+                webview.set_focused(true);
+            }
+        }
+
+        self.servo.spin_event_loop();
+        if matches!(outcome, CloseOutcome::WindowClosed) {
+            return true;
+        }
+
+        self.window.request_redraw();
+        false
+    }
+
+    fn close_active_tab(&self) -> bool {
+        let active_id = self.tabs.borrow().active_id();
+        match active_id {
+            Some(id) => self.close_tab(id),
+            None => true,
+        }
+    }
+
+    fn redraw(&self, event_loop: &ActiveEventLoop) {
         if let Err(error) = self.rendering_context.make_current() {
             tracing::warn!(?error, "unable to make the rendering context current");
             return;
@@ -322,30 +489,163 @@ impl RunningApp {
         let mut egui = self.egui.borrow_mut();
         let mut intent = None;
         {
-            let mut url_input = self.url_input.borrow_mut();
-            let navigation_state = self.navigation_state.borrow();
+            let tabs = self.tabs.borrow();
+            let Some(active_tab) = tabs.active() else {
+                return;
+            };
+            let active_id = tabs.active_id();
+            let scroll_active_into_view = self.last_active_tab_id.get() != active_id;
+            self.last_active_tab_id.set(active_id);
+            let mut url_input = active_tab.url_input.borrow_mut();
+            let navigation_state = active_tab.navigation_state.borrow();
+
             egui.run(&self.window, |ui| {
+                egui::Panel::top("tab_strip")
+                    .exact_size(TAB_STRIP_HEIGHT_POINTS)
+                    .show(ui, |ui| {
+                        ui.style_mut().always_scroll_the_only_direction = true;
+                        let available_width =
+                            (ui.available_width() - TAB_STRIP_PLUS_RESERVE_POINTS).max(0.0);
+                        let current_tab_width = tab_width(available_width, tabs.len());
+                        ui.horizontal(|ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("tab_strip_scroll")
+                                .max_width(available_width)
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = TAB_LIST_SPACING_POINTS;
+                                    ui.horizontal(|ui| {
+                                        for (id, tab) in tabs.iter() {
+                                            let active = Some(id) == active_id;
+                                            let title_width = (current_tab_width
+                                                - 2.0 * TAB_FRAME_PADDING_X_POINTS
+                                                - TAB_ITEM_SPACING_POINTS
+                                                - TAB_CLOSE_BUTTON_WIDTH_POINTS)
+                                                .max(0.0);
+                                            let visuals = ui.visuals();
+                                            let (fill, text_color) = if active {
+                                                (
+                                                    visuals.selection.bg_fill,
+                                                    visuals.selection.stroke.color,
+                                                )
+                                            } else {
+                                                (
+                                                    visuals.widgets.inactive.bg_fill,
+                                                    visuals.widgets.inactive.fg_stroke.color,
+                                                )
+                                            };
+                                            let close_hover_fill = visuals.widgets.hovered.bg_fill;
+                                            let close_active_fill = visuals.widgets.active.bg_fill;
+                                            ui.scope(|ui| {
+                                                let visuals = ui.visuals_mut();
+                                                for widget in [
+                                                    &mut visuals.widgets.inactive,
+                                                    &mut visuals.widgets.hovered,
+                                                    &mut visuals.widgets.active,
+                                                ] {
+                                                    widget.bg_fill = fill;
+                                                    widget.weak_bg_fill = fill;
+                                                    widget.bg_stroke = egui::Stroke::NONE;
+                                                    widget.fg_stroke.color = text_color;
+                                                }
+                                                ui.spacing_mut().item_spacing.x =
+                                                    TAB_ITEM_SPACING_POINTS;
+                                                egui::Frame::default()
+                                                    .fill(fill)
+                                                    .stroke(egui::Stroke::NONE)
+                                                    .corner_radius(egui::CornerRadius::same(4))
+                                                    .outer_margin(egui::Margin::symmetric(0, 0))
+                                                    .inner_margin(egui::Margin::symmetric(
+                                                        TAB_FRAME_PADDING_X_POINTS as i8,
+                                                        2,
+                                                    ))
+                                                    .show(ui, |ui| {
+                                                        ui.horizontal(|ui| {
+                                                            let title = tab.title.borrow();
+                                                            let title_response = ui
+                                                                .add_sized(
+                                                                    [
+                                                                        title_width,
+                                                                        TAB_BUTTON_HEIGHT_POINTS,
+                                                                    ],
+                                                                    egui::Button::new(title.as_str())
+                                                                        .selected(active)
+                                                                        .truncate(),
+                                                                )
+                                                                .on_hover_text(title.as_str());
+                                                            if active && scroll_active_into_view {
+                                                                title_response.scroll_to_me(Some(
+                                                                    egui::Align::Center,
+                                                                ));
+                                                            }
+                                                            if title_response.clicked() {
+                                                                intent = Some(
+                                                                    AppIntent::ActivateTab(id),
+                                                                );
+                                                            }
+                                                            ui.scope(|ui| {
+                                                                let visuals = ui.visuals_mut();
+                                                                visuals.widgets.hovered.bg_fill =
+                                                                    close_hover_fill;
+                                                                visuals
+                                                                    .widgets
+                                                                    .hovered
+                                                                    .weak_bg_fill =
+                                                                    close_hover_fill;
+                                                                visuals.widgets.active.bg_fill =
+                                                                    close_active_fill;
+                                                                visuals
+                                                                    .widgets
+                                                                    .active
+                                                                    .weak_bg_fill =
+                                                                    close_active_fill;
+                                                                if ui
+                                                                    .add_sized(
+                                                                        [
+                                                                            TAB_CLOSE_BUTTON_WIDTH_POINTS,
+                                                                            TAB_BUTTON_HEIGHT_POINTS,
+                                                                        ],
+                                                                        egui::Button::new("×"),
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    intent = Some(
+                                                                        AppIntent::CloseTab(id),
+                                                                    );
+                                                                }
+                                                            });
+                                                        });
+                                                    });
+                                            });
+                                        }
+                                    });
+                                });
+                            if ui.button("+").clicked() {
+                                intent = Some(AppIntent::NewTab);
+                            }
+                        });
+                    });
+
                 egui::Panel::top("navigation_bar")
                     .exact_size(NAVIGATION_BAR_HEIGHT_POINTS)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             if ui
                                 .add_enabled(
-                                    self.navigator.can_go_back(),
+                                    active_tab.navigator.can_go_back(),
                                     egui::Button::new("Précédent"),
                                 )
                                 .clicked()
                             {
-                                intent = Some(NavigationIntent::Back);
+                                intent = Some(AppIntent::Back);
                             }
                             if ui
                                 .add_enabled(
-                                    self.navigator.can_go_forward(),
+                                    active_tab.navigator.can_go_forward(),
                                     egui::Button::new("Suivant"),
                                 )
                                 .clicked()
                             {
-                                intent = Some(NavigationIntent::Forward);
+                                intent = Some(AppIntent::Forward);
                             }
                             if let Some(error) = navigation_state.invalid_url_error() {
                                 ui.colored_label(egui::Color32::RED, "URL invalide")
@@ -360,15 +660,21 @@ impl RunningApp {
                             if url_response.lost_focus()
                                 && ui.input(|input| input.key_pressed(egui::Key::Enter))
                             {
-                                intent = Some(NavigationIntent::SubmitUrl);
+                                intent = Some(AppIntent::SubmitUrl);
                             }
                         });
                     });
             });
         }
-        self.apply_navigation_intent(intent);
 
-        self.webview.paint();
+        if self.apply_intent(intent) {
+            event_loop.exit();
+            return;
+        }
+
+        if let Some(webview) = self.active_webview() {
+            webview.paint();
+        }
         self.rendering_context.prepare_for_rendering();
 
         let size = self.webview_rendering_context.size();
@@ -383,15 +689,40 @@ impl RunningApp {
         self.rendering_context.present();
     }
 
-    fn apply_navigation_intent(&self, intent: Option<NavigationIntent>) {
+    fn apply_intent(&self, intent: Option<AppIntent>) -> bool {
         let navigation_started = match intent {
-            Some(NavigationIntent::SubmitUrl) => {
-                let input = self.url_input.borrow().clone();
-                let mut state = self.navigation_state.borrow_mut();
-                submit_url(&mut state, &self.navigator, &input).is_ok()
+            Some(AppIntent::SubmitUrl) => {
+                let tabs = self.tabs.borrow();
+                let Some(tab) = tabs.active() else {
+                    return false;
+                };
+                let input = tab.url_input.borrow().clone();
+                let mut state = tab.navigation_state.borrow_mut();
+                submit_url(&mut state, &tab.navigator, &input).is_ok()
             }
-            Some(NavigationIntent::Back) => navigate_back(&self.navigator),
-            Some(NavigationIntent::Forward) => navigate_forward(&self.navigator),
+            Some(AppIntent::Back) => {
+                let tabs = self.tabs.borrow();
+                let Some(tab) = tabs.active() else {
+                    return false;
+                };
+                navigate_back(&tab.navigator)
+            }
+            Some(AppIntent::Forward) => {
+                let tabs = self.tabs.borrow();
+                let Some(tab) = tabs.active() else {
+                    return false;
+                };
+                navigate_forward(&tab.navigator)
+            }
+            Some(AppIntent::NewTab) => {
+                self.create_blank_tab();
+                return false;
+            }
+            Some(AppIntent::ActivateTab(id)) => {
+                self.activate_tab(id);
+                return false;
+            }
+            Some(AppIntent::CloseTab(id)) => return self.close_tab(id),
             None => false,
         };
 
@@ -401,23 +732,36 @@ impl RunningApp {
         if intent.is_some() {
             self.window.request_redraw();
         }
+        false
     }
 
     fn resize(&self, size: PhysicalSize<u32>, scale_factor: f64) {
         self.rendering_context
             .resize(PhysicalSize::new(size.width.max(1), size.height.max(1)));
 
-        self.webview
-            .set_hidpi_scale_factor(Scale::new(scale_factor as f32));
-        self.webview.resize(content_size(size, scale_factor));
+        {
+            let tabs = self.tabs.borrow();
+            for (_, tab) in tabs.iter() {
+                tab.webview
+                    .set_hidpi_scale_factor(Scale::new(scale_factor as f32));
+                tab.webview.resize(content_size(size, scale_factor));
+            }
+        }
+
+        self.servo.spin_event_loop();
         self.window.request_redraw();
     }
+}
+
+fn page_title(title: Option<String>, url: &str) -> String {
+    title.unwrap_or_else(|| url.to_owned())
 }
 
 struct FrameDelegate {
     window: Rc<Window>,
     navigation_state: Rc<RefCell<NavigationState>>,
     url_input: Rc<RefCell<String>>,
+    title: Rc<RefCell<String>>,
 }
 
 impl FrameDelegate {
@@ -442,6 +786,12 @@ impl WebViewDelegate for FrameDelegate {
         if let Some(url) = entries.get(current).cloned() {
             self.sync_url(url);
         }
+        self.window.request_redraw();
+    }
+
+    fn notify_page_title_changed(&self, _webview: WebView, title: Option<String>) {
+        let url = self.url_input.borrow().clone();
+        *self.title.borrow_mut() = page_title(title, &url);
         self.window.request_redraw();
     }
 }
@@ -479,6 +829,21 @@ impl ApplicationHandler<WakeEvent> for App {
             _ => return,
         };
 
+        if let WindowEvent::KeyboardInput { event, .. } = &event
+            && let Some(command) =
+                global_command(&event.logical_key, app.modifiers.get(), event.state)
+        {
+            match command {
+                GlobalCommand::NewTab => app.create_blank_tab(),
+                GlobalCommand::CloseTab => {
+                    if app.close_active_tab() {
+                        event_loop.exit();
+                    }
+                }
+            }
+            return;
+        }
+
         app.servo.spin_event_loop();
 
         let response = app.egui.borrow_mut().on_window_event(&app.window, &event);
@@ -491,7 +856,7 @@ impl ApplicationHandler<WakeEvent> for App {
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::RedrawRequested => app.redraw(),
+            WindowEvent::RedrawRequested => app.redraw(event_loop),
             WindowEvent::Resized(size) => app.resize(size, app.window.scale_factor()),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 app.resize(app.window.inner_size(), scale_factor);
@@ -518,7 +883,9 @@ impl ApplicationHandler<WakeEvent> for App {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_size, navigation_bar_height_pixels};
+    use super::{
+        chrome_height_pixels, content_size, navigation_bar_height_pixels, page_title, tab_width,
+    };
     use winit::dpi::PhysicalSize;
 
     #[test]
@@ -529,15 +896,42 @@ mod tests {
     }
 
     #[test]
-    fn excludes_the_navigation_bar_from_the_servo_content_area() {
+    fn combines_the_tab_strip_and_navigation_bar_heights() {
+        assert_eq!(chrome_height_pixels(1.0), 84);
+        assert_eq!(chrome_height_pixels(2.0), 168);
+        assert_eq!(chrome_height_pixels(1.25), 105);
+    }
+
+    #[test]
+    fn excludes_the_chrome_from_the_servo_content_area() {
         assert_eq!(
             content_size(PhysicalSize::new(800, 600), 1.0),
-            PhysicalSize::new(800, 556)
+            PhysicalSize::new(800, 516)
         );
         assert_eq!(
             content_size(PhysicalSize::new(800, 600), 2.0),
-            PhysicalSize::new(800, 512)
+            PhysicalSize::new(800, 432)
         );
+    }
+
+    #[test]
+    fn uses_the_url_when_the_page_title_is_missing() {
+        assert_eq!(page_title(None, "about:blank"), "about:blank");
+        assert_eq!(page_title(Some("Miaou".to_owned()), "about:blank"), "Miaou");
+    }
+
+    #[test]
+    fn shrinks_tabs_to_fit_before_scrolling_is_required() {
+        assert_eq!(tab_width(1_000.0, 4), 240.0);
+        assert_eq!(tab_width(1_032.0, 5), 200.0);
+        assert_eq!(tab_width(1_032.0, 5) * 5.0, 1_000.0);
+    }
+
+    #[test]
+    fn keeps_a_compact_minimum_width_when_tabs_must_scroll() {
+        assert_eq!(tab_width(432.0, 5), 80.0);
+        assert_eq!(tab_width(300.0, 5), 80.0);
+        assert_eq!(tab_width(800.0, 0), 0.0);
     }
 
     #[test]
