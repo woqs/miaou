@@ -33,3 +33,36 @@ fn loads_the_explicit_fixture() {
     assert_eq!(document.path(), path);
     assert!(document.html().contains("Hello from Miaou"));
 }
+
+#[test]
+fn reports_a_missing_file_explicitly() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let path = file.path().to_path_buf();
+    drop(file);
+
+    let error = open_local_file(&FileSystemDocumentLoader, &path).unwrap_err();
+
+    assert_eq!(error.path, path);
+    assert_eq!(error.source.kind(), std::io::ErrorKind::NotFound);
+    assert!(error.to_string().contains("local HTML file not found"));
+}
+
+#[cfg(unix)]
+#[test]
+fn reports_an_unreadable_file_explicitly() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), "<p>unreadable</p>").unwrap();
+    let original_mode = fs::metadata(file.path()).unwrap().permissions().mode();
+    fs::set_permissions(file.path(), fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = open_local_file(&FileSystemDocumentLoader, file.path());
+
+    fs::set_permissions(file.path(), fs::Permissions::from_mode(original_mode)).unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.path, file.path().to_path_buf());
+    assert_eq!(error.source.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("unable to read local HTML file"));
+}

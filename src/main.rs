@@ -1,5 +1,5 @@
-use miaou::application::open_local_file;
 use miaou::cli::parse_single_path;
+use miaou::composition::open_and_render;
 use miaou::infrastructure::FileSystemDocumentLoader;
 use miaou::servo_adapter;
 use std::error::Error;
@@ -17,8 +17,5 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let path = parse_single_path(std::env::args().skip(1))?;
-    let document = open_local_file(&FileSystemDocumentLoader, &path)?;
-    servo_adapter::run(&document)?;
-
-    Ok(())
+    open_and_render(&FileSystemDocumentLoader, &path, servo_adapter::run)
 }

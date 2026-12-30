@@ -12,3 +12,6 @@ euclid = "0.22"
 url = "2.5"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 tracing = "0.1.44"
+
+[dev-dependencies]
+tempfile = "=3.27.0"
