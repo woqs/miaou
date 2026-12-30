@@ -39,6 +39,8 @@ La barre au-dessus du document contient :
 - un champ affichant l’URL courante, modifiable avec la touche **Entrée** pour lancer la navigation ;
 - les boutons **Précédent** et **Suivant**, basés sur l’historique public de Servo et activés selon `can_go_back` / `can_go_forward`.
 
+Avec la feature `egui_glow/clipboard`, **Cmd+V** insère le texte du presse-papiers système à la position du curseur et remplace la sélection éventuelle. Le collage ne lance pas de navigation avant **Entrée**. Un presse-papiers non textuel laisse le champ inchangé, sans crash.
+
 Le champ accepte les URL absolues valides, notamment `file://`, HTTP et HTTPS, sans liste de schémas restreinte par Miaou. Servo reste responsable des schémas qu’il sait charger. Après un chargement, une redirection ou un déplacement dans l’historique, le délégué Servo synchronise le champ avec l’URL réellement courante.
 
 Une URL invalide affiche **« URL invalide »** : aucune navigation n’est démarrée et le document courant reste ouvert. Les ressources référencées par une page suivent le comportement normal de Servo, sans restriction Miaou ajoutée.
@@ -94,7 +96,7 @@ La molette sur la barre d’onglets continue à faire défiler les onglets horiz
 
 ### Choix de l’adaptateur UI
 
-**egui 0.38.1 / egui_glow** fournit les widgets portables ; ce n’est pas un moteur web de remplacement. Sa version partage `glow 0.17` et `winit 0.30.13` avec Servo.
+**egui 0.38.1 / egui_glow** fournit les widgets portables ; ce n’est pas un moteur web de remplacement. Sa version partage `glow 0.17` et `winit 0.30.13` avec Servo. La feature `egui_glow/clipboard` est activée pour le collage : elle utilise le chemin officiel `egui-winit` / `arboard 3.7.0`, sans adaptateur maison. `egui-winit` impose la feature `arboard/image-data`, dont les dépendances ont été relues dans `Cargo.lock`.
 
 Le contenu Servo utilise l’API publique `WindowRenderingContext::offscreen_context`. Tous les onglets partagent le même contexte de rendu hors écran, tandis que `hide` / `show` et `set_focused` ne laissent visible et interactif que le WebView actif. À chaque frame, Miaou peint ce WebView hors écran, copie le résultat dans la zone située sous les deux barres, peint egui dans la fenêtre, puis appelle une seule fois `present()`. Cette séparation évite que les barres masquent le document et garde les widgets hors du domaine applicatif.
 
@@ -115,7 +117,7 @@ cargo check --all-targets
 cargo test --no-fail-fast
 ```
 
-La suite contient **51 tests** : six pour les arguments et le chargeur local, deux pour les erreurs du CLI, trois pour la composition, un pour la conversion en URL `file://`, sept pour le layout des deux barres, le repli du titre sur l’URL et les largeurs dynamiques des onglets, sept pour la validation d’URL et l’historique avec un port factice, quinze pour la conversion et le routage des événements d’entrée dont cinq pour la molette et le trackpad, et dix pour la collection d’onglets et les raccourcis globaux. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires.
+La suite contient **51 tests** : six pour les arguments et le chargeur local, deux pour les erreurs du CLI, trois pour la composition, un pour la conversion en URL `file://`, sept pour le layout des deux barres, le repli du titre sur l’URL et les largeurs dynamiques des onglets, sept pour la validation d’URL et l’historique avec un port factice, quinze pour la conversion et le routage des événements d’entrée dont cinq pour la molette et le trackpad, et dix pour la collection d’onglets et les raccourcis globaux. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires. L’activation de `egui_glow/clipboard` ne change pas ce nombre : aucun routage personnalisé n’a été nécessaire et le comportement du presse-papiers système est couvert par les preuves manuelles de #15.
 
 ### Preuves manuelles macOS de #7 et #9
 
@@ -158,11 +160,23 @@ Le défilement a été observé manuellement sur macOS :
 
 Un diagnostic temporaire utilisant l’API publique `evaluate_javascript` a produit 608 échantillons sur Wikipedia FR : `innerWidth = 1512`, `scrollWidth = 3460`, `innerHeight = 743`, `scrollHeight = 3941` et `dpr = 2`. Les positions sont restées dans les limites du document : `scrollX` de 0 à 875 pour un maximum de 1948, et `scrollY` de 0 à 2067 pour un maximum de 3198. Le débordement horizontal de la page est donc réel ; les zones vides et défauts de rendu ne sont pas attribués à un dépassement du routeur. Toute l’instrumentation temporaire a été retirée avant les tests finaux.
 
+### Preuves manuelles macOS de #15
+
+Le collage a été validé manuellement sur macOS avec la seule activation de `egui_glow/clipboard` :
+
+- collage de `https://example.com/` sans navigation avant **Entrée**, puis chargement d’Example Domain après **Entrée** ;
+- remplacement exact d’une sélection par `https://www.iana.org/domains/example`, sans concaténation, puis chargement d’IANA ;
+- conservation du message **URL invalide** et du document courant avec `not a valid URL` ;
+- conservation de `A` dans **Empty input** lors d’un collage dans la barre, puis champ inchangé après le collage d’une image non sensible, sans crash ;
+- absence de régression de **Cmd+T**, **Cmd+W** et du défilement haut/bas sur `fixtures/scroll.html`.
+
+Les 51 tests existants et les contrôles statiques passent. Aucun routage personnalisé n’a été ajouté et aucun test unitaire supplémentaire n’a été nécessaire pour cette activation de feature. Le cas d’un presse-papiers **réellement vide** n’a pas été testé séparément, avec l’accord de l’utilisateur ; seul le cas image/non textuel a été validé.
+
 ## Limites de cette tranche
 
 - Le mapping clavier couvre les caractères et les touches communes nécessaires à cette story. Les touches non mappées utilisent un repli `Unidentified` et peuvent ne pas produire l’action attendue. Les touches mortes et l’IME ne sont pas prises en charge.
 - Le tactile, le zoom par pincement, le glisser-déposer, les boutons secondaires/menus contextuels et les raccourcis avancés ne sont pas inclus. Le défilement molette/trackpad ne comprend pas d’animation ou de rebond personnalisé. Tab est consommé par egui pour son propre focus : la navigation par Tab dans la page n’est pas encore garantie.
-- Le collage dans la barre d’URL et les autres fonctions du presse-papiers, le focus automatique de l’URL sur nouvel onglet et l’affichage de la destination des liens au survol ne sont pas encore inclus. Les carrés noirs et le débordement de mise en page observé sur Wikipedia restent à diagnostiquer dans des stories séparées.
+- Seul le collage de texte dans la barre d’URL est validé. Les opérations copier/couper et le collage dans les champs HTML ne sont pas couverts, pas plus que les autres usages du presse-papiers ; le cas réellement vide n’a pas été testé séparément. Le focus automatique de l’URL sur nouvel onglet et l’affichage de la destination des liens au survol ne sont pas encore inclus. Les carrés noirs et le débordement de mise en page observé sur Wikipedia restent à diagnostiquer dans des stories séparées.
 - Le CLI initial reste limité à un fichier local. La réorganisation, l’épinglage et la restauration des onglets ne sont pas encore inclus, pas plus que les favoris, téléchargements ou l’historique avancé.
 - L’E2E automatisé complet, les mesures de performance et le packaging `.app` ne sont pas inclus.
 - Linux reste à valider dans #2.
