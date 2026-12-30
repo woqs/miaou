@@ -1,12 +1,13 @@
 use miaou::input_adapter::{
     ContentGeometry, KeyInput, route_cursor_moved, route_keyboard, route_mouse_button,
+    route_mouse_wheel,
 };
 use servo::{
     Code, DevicePoint, InputEvent, Key as ServoKey, Location, Modifiers, NamedKey as ServoNamedKey,
-    WebViewPoint,
+    WebViewPoint, WheelDelta, WheelMode,
 };
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta};
 use winit::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey, PhysicalKey};
 
 fn geometry() -> ContentGeometry {
@@ -115,6 +116,128 @@ fn ignores_non_primary_mouse_buttons() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn maps_line_based_wheel_delta_to_servo() {
+    let event = route_mouse_wheel(
+        false,
+        position(100.0, 200.0),
+        MouseScrollDelta::LineDelta(2.0, -3.0),
+        ModifiersState::empty(),
+        geometry(),
+    )
+    .unwrap();
+
+    match event {
+        InputEvent::Wheel(event) => {
+            assert_eq!(
+                event.delta,
+                WheelDelta {
+                    x: 2.0,
+                    y: -3.0,
+                    z: 0.0,
+                    mode: WheelMode::DeltaLine,
+                }
+            );
+            assert_eq!(device_point(event.point), DevicePoint::new(100.0, 112.0));
+        }
+        _ => panic!("expected a wheel event"),
+    }
+}
+
+#[test]
+fn maps_pixel_based_wheel_delta_to_servo() {
+    let event = route_mouse_wheel(
+        false,
+        position(100.0, 200.0),
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(4.5, -6.25)),
+        ModifiersState::empty(),
+        geometry(),
+    )
+    .unwrap();
+
+    match event {
+        InputEvent::Wheel(event) => {
+            assert_eq!(
+                event.delta,
+                WheelDelta {
+                    x: 4.5,
+                    y: -6.25,
+                    z: 0.0,
+                    mode: WheelMode::DeltaPixel,
+                }
+            );
+            assert_eq!(device_point(event.point), DevicePoint::new(100.0, 112.0));
+        }
+        _ => panic!("expected a wheel event"),
+    }
+}
+
+#[test]
+fn egui_consumption_prevents_wheel_forwarding() {
+    assert!(
+        route_mouse_wheel(
+            true,
+            position(100.0, 200.0),
+            MouseScrollDelta::LineDelta(1.0, 1.0),
+            ModifiersState::empty(),
+            geometry(),
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn rejects_outside_content_and_zero_wheel_deltas() {
+    assert!(
+        route_mouse_wheel(
+            false,
+            position(100.0, 200.0),
+            MouseScrollDelta::LineDelta(0.0, 0.0),
+            ModifiersState::empty(),
+            geometry(),
+        )
+        .is_none()
+    );
+
+    for point in [
+        position(100.0, 87.0),
+        position(-1.0, 200.0),
+        position(801.0, 200.0),
+        position(100.0, 600.0),
+    ] {
+        assert!(
+            route_mouse_wheel(
+                false,
+                point,
+                MouseScrollDelta::LineDelta(1.0, 1.0),
+                ModifiersState::empty(),
+                geometry(),
+            )
+            .is_none()
+        );
+    }
+}
+
+#[test]
+fn rejects_non_finite_wheel_deltas() {
+    for delta in [
+        MouseScrollDelta::LineDelta(f32::NAN, 0.0),
+        MouseScrollDelta::LineDelta(0.0, f32::INFINITY),
+        MouseScrollDelta::PixelDelta(PhysicalPosition::new(f64::NAN, 0.0)),
+    ] {
+        assert!(
+            route_mouse_wheel(
+                false,
+                position(100.0, 200.0),
+                delta,
+                ModifiersState::empty(),
+                geometry(),
+            )
+            .is_none()
+        );
+    }
 }
 
 #[test]
