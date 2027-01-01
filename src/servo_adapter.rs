@@ -11,8 +11,8 @@ use egui_glow::winit::EguiGlow;
 use euclid::Scale;
 use euclid::default::{Rect, Size2D};
 use servo::{
-    EventLoopWaker, InputEvent, OffscreenRenderingContext, RenderingContext, Servo, ServoBuilder,
-    WebView, WebViewBuilder, WebViewDelegate, WindowRenderingContext,
+    EventLoopWaker, InputEvent, OffscreenRenderingContext, Preferences, RenderingContext, Servo,
+    ServoBuilder, WebView, WebViewBuilder, WebViewDelegate, WindowRenderingContext,
 };
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -69,6 +69,13 @@ fn content_size(window_size: PhysicalSize<u32>, scale_factor: f64) -> PhysicalSi
             .saturating_sub(chrome_height_pixels(scale_factor))
             .max(1),
     )
+}
+
+fn servo_preferences() -> Preferences {
+    Preferences {
+        dom_intersection_observer_enabled: true,
+        ..Preferences::default()
+    }
 }
 
 /// Convert the one explicitly supplied path into the URL Servo will load.
@@ -267,6 +274,7 @@ impl RunningApp {
         })?;
 
         let servo = ServoBuilder::default()
+            .preferences(servo_preferences())
             .event_loop_waker(Box::new(initial.waker.clone()))
             .build();
         servo.setup_logging();
@@ -896,9 +904,21 @@ impl ApplicationHandler<WakeEvent> for App {
 #[cfg(test)]
 mod tests {
     use super::{
-        chrome_height_pixels, content_size, navigation_bar_height_pixels, page_title, tab_width,
+        chrome_height_pixels, content_size, navigation_bar_height_pixels, page_title,
+        servo_preferences, tab_width,
     };
+    use servo::Preferences;
     use winit::dpi::PhysicalSize;
+
+    #[test]
+    fn enables_intersection_observer_from_the_default_preferences() {
+        let defaults = Preferences::default();
+        assert!(!defaults.dom_intersection_observer_enabled);
+
+        let preferences = servo_preferences();
+
+        assert!(preferences.dom_intersection_observer_enabled);
+    }
 
     #[test]
     fn converts_the_navigation_bar_height_to_physical_pixels() {

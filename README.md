@@ -84,6 +84,18 @@ Les deltas `LineDelta` et `PixelDelta` de winit sont convertis en `InputEvent::W
 
 La molette sur la barre d’onglets continue à faire défiler les onglets horizontalement sans déplacer le document. Chaque onglet conserve sa propre position de défilement lors des changements d’onglet. Miaou n’ajoute pas d’animation, de rebond ou de physique de défilement personnalisée.
 
+## IntersectionObserver
+
+La fixture locale permet de vérifier le callback sans réseau :
+
+```sh
+cargo run -- fixtures/intersection-observer.html
+```
+
+Au chargement, le marqueur fixe affiche **waiting** et la cible est hors du viewport. Lorsque au moins la moitié de la cible devient visible après défilement, le callback IntersectionObserver fait passer le marqueur fixe et celui de la cible à **intersecting**. Si l’API est absente, le marqueur affiche **unsupported**.
+
+Miaou part de `Preferences::default()` et ne surcharge que `dom_intersection_observer_enabled = true`. Ces préférences sont transmises avec `ServoBuilder::preferences` à l’instance Servo partagée par tous les onglets, sans patch moteur. Cette activation améliore la compatibilité API et console ; elle ne corrige ni les masks SVG, ni le débordement Wikipedia, ni le responsive Pokémon.
+
 ## Architecture
 
 - `src/domain.rs` : `LocalDocument` et la valeur `NavigationUrl`, avec validation et erreur d’URL, sans dépendance à Servo ou egui.
@@ -117,7 +129,7 @@ cargo check --all-targets
 cargo test --no-fail-fast
 ```
 
-La suite contient **51 tests** : six pour les arguments et le chargeur local, deux pour les erreurs du CLI, trois pour la composition, un pour la conversion en URL `file://`, sept pour le layout des deux barres, le repli du titre sur l’URL et les largeurs dynamiques des onglets, sept pour la validation d’URL et l’historique avec un port factice, quinze pour la conversion et le routage des événements d’entrée dont cinq pour la molette et le trackpad, et dix pour la collection d’onglets et les raccourcis globaux. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires. L’activation de `egui_glow/clipboard` ne change pas ce nombre : aucun routage personnalisé n’a été nécessaire et le comportement du presse-papiers système est couvert par les preuves manuelles de #15.
+La suite contient **52 tests** : six pour les arguments et le chargeur local, deux pour les erreurs du CLI, trois pour la composition, un pour la conversion en URL `file://`, huit pour le layout des deux barres, le repli du titre sur l’URL, les largeurs dynamiques des onglets et la configuration des préférences Servo, sept pour la validation d’URL et l’historique avec un port factice, quinze pour la conversion et le routage des événements d’entrée dont cinq pour la molette et le trackpad, et dix pour la collection d’onglets et les raccourcis globaux. Les tests de permissions restaurent les modes et suppriment leurs fichiers temporaires. L’activation de `egui_glow/clipboard` ne change pas ce nombre : aucun routage personnalisé n’a été nécessaire et le comportement du presse-papiers système est couvert par les preuves manuelles de #15.
 
 ### Preuves manuelles macOS de #7 et #9
 
@@ -172,11 +184,22 @@ Le collage a été validé manuellement sur macOS avec la seule activation de `e
 
 Les 51 tests existants et les contrôles statiques passent. Aucun routage personnalisé n’a été ajouté et aucun test unitaire supplémentaire n’a été nécessaire pour cette activation de feature. Le cas d’un presse-papiers **réellement vide** n’a pas été testé séparément, avec l’accord de l’utilisateur ; seul le cas image/non textuel a été validé.
 
+### Preuves manuelles macOS de #18
+
+Le parcours IntersectionObserver a été observé manuellement sur macOS :
+
+- affichage initial de **waiting** sur `fixtures/intersection-observer.html`, avec la cible hors du viewport ;
+- passage du marqueur fixe et de celui de la cible à **intersecting** après défilement d’au moins la moitié de la cible dans le viewport ;
+- absence d’erreur `Intersection Observers not supported` dans le terminal ;
+- ouverture de `https://tcg.pokemon.com/fr-fr/tcgl/` avec **Tout rejeter**, sans erreur IntersectionObserver non supportée dans le terminal.
+
+Le journal contient uniquement l’avertissement OpenGL `GLD_TEXTURE_INDEX_2D` déjà connu. Ces preuves valident la compatibilité API et console, pas un correctif des masks, du layout ou du responsive.
+
 ## Limites de cette tranche
 
 - Le mapping clavier couvre les caractères et les touches communes nécessaires à cette story. Les touches non mappées utilisent un repli `Unidentified` et peuvent ne pas produire l’action attendue. Les touches mortes et l’IME ne sont pas prises en charge.
 - Le tactile, le zoom par pincement, le glisser-déposer, les boutons secondaires/menus contextuels et les raccourcis avancés ne sont pas inclus. Le défilement molette/trackpad ne comprend pas d’animation ou de rebond personnalisé. Tab est consommé par egui pour son propre focus : la navigation par Tab dans la page n’est pas encore garantie.
-- Seul le collage de texte dans la barre d’URL est validé. Les opérations copier/couper et le collage dans les champs HTML ne sont pas couverts, pas plus que les autres usages du presse-papiers ; le cas réellement vide n’a pas été testé séparément. Le focus automatique de l’URL sur nouvel onglet et l’affichage de la destination des liens au survol ne sont pas encore inclus. Les carrés noirs et le débordement de mise en page observé sur Wikipedia restent à diagnostiquer dans des stories séparées.
+- Seul le collage de texte dans la barre d’URL est validé. Les opérations copier/couper et le collage dans les champs HTML ne sont pas couverts, pas plus que les autres usages du presse-papiers ; le cas réellement vide n’a pas été testé séparément. Le focus automatique de l’URL sur nouvel onglet et l’affichage de la destination des liens au survol ne sont pas encore inclus. Les carrés noirs et le débordement de mise en page observé sur Wikipedia ont été diagnostiqués dans #17 ; leurs correctifs moteur restent à arbitrer dans des stories séparées.
 - Le CLI initial reste limité à un fichier local. La réorganisation, l’épinglage et la restauration des onglets ne sont pas encore inclus, pas plus que les favoris, téléchargements ou l’historique avancé.
 - L’E2E automatisé complet, les mesures de performance et le packaging `.app` ne sont pas inclus.
 - Linux reste à valider dans #2.
