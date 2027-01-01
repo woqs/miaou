@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>IntersectionObserver fixture</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #ffffff;
+        color: #111111;
+        font-family: sans-serif;
+      }
+
+      body {
+        padding: 72px 16px 16px;
+      }
+
+      #observer-status {
+        position: fixed;
+        top: 12px;
+        right: 12px;
+        z-index: 1;
+        min-width: 120px;
+        padding: 12px;
+        border: 3px solid #111111;
+        background: #fff7ed;
+        font-size: 20px;
+        font-weight: bold;
+        text-align: center;
+      }
+
+      #observer-status[data-state="intersecting"] {
+        background: #dcfce7;
+      }
+
+      #observer-status[data-state="unsupported"] {
+        background: #fee2e2;
+      }
+
+      .spacer {
+        height: 1200px;
+        background: linear-gradient(#ffffff, #dbeafe);
+      }
+
+      #observer-target {
+        box-sizing: border-box;
+        height: 160px;
+        padding: 24px;
+        border: 3px solid #111111;
+        background: #eff6ff;
+        font-size: 24px;
+      }
+
+      #target-status {
+        display: block;
+        margin-top: 16px;
+        font-weight: bold;
+      }
+    </style>
+  </head>
+  <body>
+    <p id="instructions">
+      Scroll down until at least half of the target is visible. The fixed marker must change from
+      <strong>waiting</strong> to <strong>intersecting</strong>.
+    </p>
+    <div id="observer-status" role="status" data-state="waiting">waiting</div>
+    <div class="spacer" aria-hidden="true"></div>
+    <section id="observer-target">
+      <strong>Intersection target</strong>
+      <span id="target-status">waiting</span>
+    </section>
+    <script>
+      (() => {
+        const status = document.getElementById('observer-status');
+        const targetStatus = document.getElementById('target-status');
+        const target = document.getElementById('observer-target');
+        const setState = state => {
+          status.textContent = state;
+          status.dataset.state = state;
+          targetStatus.textContent = state;
+        };
+
+        if (!('IntersectionObserver' in window)) {
+          setState('unsupported');
+          return;
+        }
+
+        const observer = new IntersectionObserver(entries => {
+          if (entries.some(entry => entry.isIntersecting)) {
+            setState('intersecting');
+            observer.disconnect();
+          }
+        }, { threshold: 0.5 });
+        observer.observe(target);
+      })();
+    </script>
+  </body>
+</html>
